@@ -194,7 +194,21 @@ details.tech[open] summary{color:var(--gold);}
 </footer>
 
 <script>
-const state = { orgBUrl: null, root: null, child: null, grandchild: null, driver: null, cacheWindow: 0, busy: false };
+const state = { orgBUrl: null, root: null, rootRevoked: false, child: null, grandchild: null, driver: null, cacheWindow: 0, busy: false };
+
+// Scenario 2 is the only scenario that reuses a credential minted by a
+// DIFFERENT scenario (state.root) rather than always minting its own. That
+// reuse is deliberate — it is how the demo shows "same badge, different
+// resource" — but it must not reuse a credential that has gone stale since
+// it was minted: past its own expires_at (the presenter spent longer than
+// VAID_TTL_HOURS between scenarios), or cancelled by a scenario run in
+// between (4, 6). Either produces a confusing, unrelated refusal
+// ("credential_expired"/"revoked") instead of the intended scope lesson.
+// 5s of safety margin against clock skew between this browser and Northwind.
+function rootIsUsable() {
+  if (!state.root || state.rootRevoked) return false;
+  return Date.now() < new Date(state.root.leaf.expires_at).getTime() - 5000;
+}
 
 const el = (tag, attrs={}, ...children) => {
   const n = document.createElement(tag);
@@ -479,6 +493,7 @@ async function runAllowed() {
   clearSimple(); clearBody();
   stepRow('Minting root credential on Northwind', 'pending');
   state.root = await mintRoot('harbor-ops/deploy/', ['deploy']);
+  state.rootRevoked = false;
   clearBody();
   body().appendChild(credentialBox('1. Credential minted on Northwind', state.root));
   crossingArrow('request leaves Google Cloud: only the badge and the request cross');
@@ -492,7 +507,10 @@ async function runAllowed() {
 
 async function runOutsideScope() {
   clearSimple(); clearBody();
-  if (!state.root) state.root = await mintRoot('harbor-ops/deploy/', ['deploy']);
+  if (!rootIsUsable()) {
+    state.root = await mintRoot('harbor-ops/deploy/', ['deploy']);
+    state.rootRevoked = false;
+  }
   body().appendChild(credentialBox('Credential (same badge as "Allowed job")', state.root));
   crossingArrow('request leaves Google Cloud: this time asking for something outside the granted scope');
   const resource = 'harbor-ops/secrets/rotate';
@@ -507,6 +525,7 @@ async function runDelegation() {
   clearSimple(); clearBody();
   stepRow('Minting a root badge, then handing a copy to a helper', 'pending');
   state.root = await mintRoot('harbor-ops/deploy/', ['deploy']);
+  state.rootRevoked = false;
   state.child = await mintDelegate(state.root.leaf.vaid_id, 'infra-agent-sub', 'harbor-ops/deploy/', ['deploy']);
   clearBody();
   const resource = 'harbor-ops/deploy/service-x';
@@ -536,6 +555,7 @@ async function runRevocation() {
   const resource = 'harbor-ops/deploy/service-x';
   stepRow('Minting a fresh badge', 'pending');
   state.root = await mintRoot('harbor-ops/deploy/', ['deploy']);
+  state.rootRevoked = false;
   const first = await crossToOrgB(state.root, resource, state.cacheWindow);
   clearBody();
   body().appendChild(credentialBox('Credential', state.root));
@@ -548,6 +568,7 @@ async function runRevocation() {
 
   body().appendChild(el('h3', {}, 'Cancelling on Northwind, then sending the exact same request again'));
   await revokeVaid(state.root.leaf.vaid_id);
+  state.rootRevoked = true;
   const immediate = await crossToOrgB(state.root, resource, state.cacheWindow);
   const stillAccepted = immediate.decision.decision === 'accept';
   simpleBlock(
